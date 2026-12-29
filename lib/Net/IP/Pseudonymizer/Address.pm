@@ -10,7 +10,7 @@ use Socket qw(inet_pton AF_INET AF_INET6);
 use Exporter 'import';
 
 our $VERSION   = '0.01';
-our @EXPORT_OK = qw(parse_ip canonical mask_prefix in_pool pool4_candidate
+our @EXPORT_OK = qw(parse_ip canonical format_ip mask_prefix in_pool pool4_candidate
                     next6 pool6_value scan mapped_v4);
 
 my $OCT = qr/(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/;
@@ -57,6 +57,15 @@ sub canonical {
     my @x = map { sprintf '%x', $_ } @h;
     return join ':', @x if $bl < 2;
     return join(':', @x[0 .. $bs - 1]) . '::' . join(':', @x[$bs + $bl .. 7]);
+}
+
+# Text form for restored output. IPv4 has one form; IPv6 may be written
+# compressed (canonical), full (eight groups) or padded (eight 4-digit groups).
+sub format_ip {
+    my ($pk, $style) = @_;
+    return canonical($pk) if substr($pk, 0, 1) eq '4' || $style eq 'compressed';
+    my $f = $style eq 'padded' ? '%04x' : '%x';
+    return join ':', map { sprintf $f, $_ } unpack 'n8', substr($pk, 1);
 }
 
 sub mask_prefix {

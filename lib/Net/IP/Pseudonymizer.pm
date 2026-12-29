@@ -8,7 +8,7 @@ use Digest::SHA qw(sha256_hex);
 use Encode ();
 use IO::Handle ();
 use Scalar::Util qw(openhandle);
-use Net::IP::Pseudonymizer::Address qw(parse_ip canonical scan in_pool mapped_v4);
+use Net::IP::Pseudonymizer::Address qw(parse_ip canonical format_ip scan in_pool mapped_v4);
 use Net::IP::Pseudonymizer::Error qw(throw);
 use Net::IP::Pseudonymizer::Map;
 use Net::IP::Pseudonymizer::Store;
@@ -26,9 +26,11 @@ our @DEFAULT_PRESERVE = qw(
 our $CHUNK_SIZE = 65536;    # mask_stream read size; tests vary it
 
 my %MODES = map { $_ => 1 } qw(token subnet synthetic);
+my %IPV6_FORMATS = map { $_ => 1 } qw(compressed full padded);
 my @POLICY_OPTS = qw(map_dir key prefix4 prefix6 preserve_add preserve_remove);
 my %OPTS  = map { $_ => 1 } @POLICY_OPTS, qw(mode strict require_existing lock_timeout
-                                             batch_records batch_bytes max_record_bytes);
+                                             batch_records batch_bytes max_record_bytes
+                                             ipv6_format);
 my %LABEL_RE = (
     token  => qr/(?<![0-9A-Za-z_])IP[46]-[0-9]{6,}(?![0-9A-Za-z_])/,
     subnet => qr/(?<![0-9A-Za-z_])NET[46]-[0-9]{3,}-IP[0-9]{3,}(?![0-9A-Za-z_])/,
@@ -66,6 +68,9 @@ sub new {
     my ($key, $policy, $stem) = _common(\%o, \%OPTS);
     my $mode = defined $o{mode} ? $o{mode} : 'token';
     throw('BAD_ARGUMENT', 'mode must be token, subnet or synthetic') unless $MODES{$mode};
+    my $v6f = defined $o{ipv6_format} ? $o{ipv6_format} : 'compressed';
+    throw('BAD_ARGUMENT', 'ipv6_format must be compressed, full or padded')
+        unless !ref $v6f && $IPV6_FORMATS{$v6f};
     my $lt = defined $o{lock_timeout} ? $o{lock_timeout} : 30;
     throw('BAD_ARGUMENT', 'lock_timeout must be a nonnegative number')
         unless !ref $lt && $lt =~ /\A[0-9]+(?:\.[0-9]+)?\z/;
@@ -81,6 +86,7 @@ sub new {
         batch_records    => _posint($o{batch_records},    1000,       'batch_records'),
         batch_bytes      => _posint($o{batch_bytes},      1 << 20,    'batch_bytes'),
         max_record_bytes => _posint($o{max_record_bytes}, 16 << 20,   'max_record_bytes'),
+        ipv6_format      => $v6f,
     }, $class;
     $self->{store} = Net::IP::Pseudonymizer::Store->new(
         dir     => $o{map_dir},
@@ -435,7 +441,14 @@ sub _unmask {
         $want{ substr $s, $_->[0], $_->[1] } = undef for @spans;
         $found[$i] = \@spans;
     }
-    my $resolve = sub { $want{$_} = $self->{map}->reverse_label($_, $mode) for keys %want };
+    my $v6f     = $self->{ipv6_format};
+    my $resolve = sub {
+        for (keys %want) {
+            my $orig = $self->{map}->reverse_label($_, $mode);
+            $orig = format_ip(parse_ip($orig), $v6f) if defined $orig && $v6f ne 'compressed';
+            $want{$_} = $orig;
+        }
+    };
     $resolve->();
     if (grep { !defined } values %want) {    # maybe assigned by another process
         $self->_locked(sub { $self->_refresh });
@@ -622,6 +635,13 @@ empty map.
 
 Seconds to wait for the collection lock. Default 30.
 
+=item ipv6_format
+
+How the unmask methods write restored IPv6 addresses: C<compressed>
+(default, canonical C<fe80::>), C<full> (eight groups,
+C<fe80:0:0:0:0:0:0:0>, the form Oracle Clusterware logs use) or C<padded>
+(eight four-digit groups). Masking and the map are unaffected.
+
 =item batch_records, batch_bytes, max_record_bytes
 
 Limits for C<mask_stream>: a batch is committed after 1,000 records or
@@ -713,8 +733,10 @@ Limits:
 
 =item *
 
-Originals come back in canonical form: C<FD00::A> is restored as
-C<fd00::a>. The exact input spelling is not stored.
+The map stores no spellings. Restored IPv6 addresses take the form set by
+C<ipv6_format>, canonical by default: C<FD00::A> is restored as C<fd00::a>.
+A source that writes IPv6 one way throughout is recreated exactly by
+choosing that form; a source mixing forms is not.
 
 =item *
 

@@ -57,6 +57,28 @@ for my $mode (qw(token subnet synthetic)) {
     is(err_code(sub { $m->unmask_string(undef) }), 'BAD_ARGUMENT', 'undefined string');
 }
 
+# Restored IPv6 format is selectable; the map is unaffected.
+{
+    my $dir = newdir();
+    my $src = '[enp0s8(:.*)?:[fe80:0:0:0:0:0:0:0]] fd00::1/64 10.1.2.3 ::1';
+    my $masked = open_map(map_dir => $dir, mode => 'subnet')->mask_string($src);
+    my %want = (
+        compressed => '[enp0s8(:.*)?:[fe80::]] fd00::1/64 10.1.2.3 ::1',
+        full       => '[enp0s8(:.*)?:[fe80:0:0:0:0:0:0:0]] fd00:0:0:0:0:0:0:1/64 10.1.2.3 ::1',
+        padded     => '[enp0s8(:.*)?:[fe80:0000:0000:0000:0000:0000:0000:0000]] '
+                    . 'fd00:0000:0000:0000:0000:0000:0000:0001/64 10.1.2.3 ::1',
+    );
+    for my $f (sort keys %want) {
+        my $m = open_map(map_dir => $dir, mode => 'subnet', ipv6_format => $f);
+        is($m->unmask_string($masked), $want{$f}, "ipv6_format $f (preserved ::1 keeps its spelling)");
+    }
+    my $oracle = '[enp0s8(:.*)?:[fe80:0:0:0:0:0:0:0]][enp0s3(:.*)?:[fe80:0:0:0:0:0:0:0]] 192.168.1.0';
+    my $om = open_map(map_dir => $dir, mode => 'subnet', ipv6_format => 'full');
+    is($om->unmask_string($om->mask_string($oracle)), $oracle,
+       'full form recreates a source that uses it throughout exactly');
+    is(err_code(sub { open_map(map_dir => $dir, ipv6_format => 'long') }), 'BAD_ARGUMENT', 'invalid ipv6_format');
+}
+
 # Preserved addresses inside a synthetic pool are not substitutes.
 {
     my $m = open_map(map_dir => newdir(), mode => 'synthetic', preserve_add => ['192.0.2.1']);

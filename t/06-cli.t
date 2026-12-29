@@ -92,6 +92,11 @@ is($rc, 3, 'require-existing');
     unlike($e2, qr/10\.7\.0/, 'stderr carries no addresses');
     is((run($masked, '--map-dir', newdir(), '--key', 'RT', '--unmask'))[0], 3, '--unmask needs an existing map');
     is((run(undef, @k, '--unmask', '--check-map'))[0], 2, '--unmask with --check-map is a usage error');
+    my ($rc3, $full) = run($masked, @k, '--unmask', '--ipv6-format', 'full');
+    is($rc3, 0, '--ipv6-format full');
+    like($full, qr/\[fd00:0:0:0:0:0:0:7\]:443/, 'IPv6 restored in full form');
+    is((run($masked, @k, '--ipv6-format', 'full'))[0], 2, '--ipv6-format requires --unmask');
+    is((run($masked, @k, '--unmask', '--ipv6-format', 'x'))[0], 2, 'invalid --ipv6-format');
 }
 
 # Broken pipe: downstream closes early.

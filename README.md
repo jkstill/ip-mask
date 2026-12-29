@@ -81,6 +81,7 @@ mode (and the same policy options):
 
 ```bash
 ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode subnet --unmask masked.txt > restored.txt
+ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode subnet --unmask --ipv6-format full crs.masked > crs.log
 ```
 
 ```perl
@@ -92,8 +93,13 @@ my $counts   = $mask->unmask_stream(\*STDIN, \*STDOUT);
 
 Unmasking only reads the map; it never creates or changes it. Ports,
 brackets, CIDR suffixes, zone IDs, preserved addresses and all other text
-come back exactly. Addresses come back in canonical form: `FD00::A` returns
-as `fd00::a`. Substitutes the map does not know (wrong key or mode, edited
+come back exactly. IPv4 addresses are always restored exactly. IPv6 addresses
+are restored in canonical form by default (`FD00::A` returns as `fd00::a`);
+the map stores no spellings. Choose another form with `--ipv6-format`
+(`ipv6_format` in the API): `full` gives `fe80:0:0:0:0:0:0:0`, as Oracle
+Clusterware logs write it, and `padded` gives `fe80:0000:0000:...`. A source
+that writes IPv6 one way throughout is recreated exactly; a source mixing
+forms is not. Substitutes the map does not know (wrong key or mode, edited
 text) are left unchanged, counted, and reported as a warning by `ipmask`.
 
 Matching is exact because raw input can never contain that mode's labels or,

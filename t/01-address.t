@@ -1,7 +1,7 @@
 use strict;
 use warnings;
 use Test::More;
-use Net::IP::Pseudonymizer::Address qw(parse_ip canonical mask_prefix scan);
+use Net::IP::Pseudonymizer::Address qw(parse_ip canonical format_ip mask_prefix scan);
 
 # Canonical forms (RFC 5952) and equivalence by packed value.
 my @canon = (
@@ -27,6 +27,21 @@ isnt(parse_ip('::ffff:1.2.3.4'), parse_ip('1.2.3.4'), 'mapped IPv6 has its own i
 for my $bad (qw(010.1.2.3 1.2.3.256 1.2.3 1.2.3.4.5 ::1.02.3.4 1:2:3:4:5:6:7:8:9 fe80::1%eth0
                 [::1] 1.2.3.4/32 00000::1 g::1), ' 1.2.3.4', '') {
     ok(!parse_ip($bad), "reject '$bad'");
+}
+
+# Restored-output formats.
+my @fmt = (
+    [ q{fe80::},          q{fe80:0:0:0:0:0:0:0}, q{fe80:0000:0000:0000:0000:0000:0000:0000} ],
+    [ q{::1},             q{0:0:0:0:0:0:0:1},    q{0000:0000:0000:0000:0000:0000:0000:0001} ],
+    [ q{::ffff:1.2.3.4},  q{0:0:0:0:0:ffff:102:304}, q{0000:0000:0000:0000:0000:ffff:0102:0304} ],
+    [ q{10.1.2.3},        q{10.1.2.3},           q{10.1.2.3} ],
+);
+for (@fmt) {
+    my ($in, $full, $padded) = @$_;
+    my $pk = parse_ip($in);
+    is(format_ip($pk, q{compressed}), canonical($pk), "compressed $in");
+    is(format_ip($pk, q{full}),       $full,          "full $in");
+    is(format_ip($pk, q{padded}),     $padded,        "padded $in");
 }
 
 # Prefix grouping, including non-byte boundaries.

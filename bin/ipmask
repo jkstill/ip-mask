@@ -30,7 +30,7 @@ sub main {
     GetOptionsFromArray(\@argv, \%o, qw(
         map-dir=s key=s mode=s prefix4=s prefix6=s strict require-existing
         preserve-add=s@ preserve-remove=s@ batch-records=s batch-bytes=s
-        max-record-bytes=s lock-timeout=s stats check-map unmask help version
+        max-record-bytes=s lock-timeout=s stats check-map unmask ipv6-format=s help version
     )) or return fail(2, 'invalid options (see --help)');
     pod2usage(-exitval => 'NOEXIT', -verbose => 1, -output => \*STDOUT), return 0 if $o{help};
     print("ipmask $Net::IP::Pseudonymizer::VERSION\n"), return 0 if $o{version};
@@ -49,6 +49,7 @@ sub main {
     );
 
     return fail(2, '--unmask and --check-map cannot be combined') if $o{unmask} && $o{'check-map'};
+    return fail(2, '--ipv6-format requires --unmask') if defined $o{'ipv6-format'} && !$o{unmask};
 
     if ($o{'check-map'}) {
         return fail(2, '--check-map takes no input files') if @argv;
@@ -71,6 +72,7 @@ sub main {
             batch_bytes      => $o{'batch-bytes'},
             max_record_bytes => $o{'max-record-bytes'},
             lock_timeout     => $o{'lock-timeout'},
+            ipv6_format      => $o{'ipv6-format'},
         );
         for my $path (@argv ? @argv : '-') {
             my $in;
@@ -187,6 +189,14 @@ come back in canonical form (lowercase, compressed IPv6). Substitutes not
 found in the map are left as they are and counted in a warning on stderr.
 Anyone who can run this can reverse the masking, so restrict access to the
 map directory.
+
+=item --ipv6-format FORMAT
+
+With C<--unmask>, how restored IPv6 addresses are written: C<compressed>
+(default, C<fe80::>), C<full> (eight groups, C<fe80:0:0:0:0:0:0:0>, as in
+Oracle Clusterware logs) or C<padded> (eight four-digit groups,
+C<fe80:0000:0000:0000:0000:0000:0000:0000>). Applies to every restored IPv6
+address; the map stores no spellings.
 
 =item --help, --version
 
