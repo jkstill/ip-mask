@@ -30,7 +30,7 @@ sub main {
     GetOptionsFromArray(\@argv, \%o, qw(
         map-dir=s key=s mode=s prefix4=s prefix6=s strict require-existing
         preserve-add=s@ preserve-remove=s@ batch-records=s batch-bytes=s
-        max-record-bytes=s lock-timeout=s stats check-map help version
+        max-record-bytes=s lock-timeout=s stats check-map unmask help version
     )) or return fail(2, 'invalid options (see --help)');
     pod2usage(-exitval => 'NOEXIT', -verbose => 1, -output => \*STDOUT), return 0 if $o{help};
     print("ipmask $Net::IP::Pseudonymizer::VERSION\n"), return 0 if $o{version};
@@ -48,6 +48,8 @@ sub main {
         preserve_remove => $o{'preserve-remove'},
     );
 
+    return fail(2, '--unmask and --check-map cannot be combined') if $o{unmask} && $o{'check-map'};
+
     if ($o{'check-map'}) {
         return fail(2, '--check-map takes no input files') if @argv;
         my $r = eval { Net::IP::Pseudonymizer->check_map(%policy) };
@@ -58,13 +60,13 @@ sub main {
 
     $SIG{PIPE} = 'IGNORE';    # a closed downstream becomes a write error, exit 4
     binmode STDOUT, ':raw';
-    my $mask;
+    my ($mask, %undo);
     my $status = eval {
         $mask = Net::IP::Pseudonymizer->new(
             %policy,
             mode             => $o{mode},
             strict           => $o{strict},
-            require_existing => $o{'require-existing'},
+            require_existing => $o{unmask} || $o{'require-existing'},    # unmask never creates a map
             batch_records    => $o{'batch-records'},
             batch_bytes      => $o{'batch-bytes'},
             max_record_bytes => $o{'max-record-bytes'},
@@ -79,15 +81,23 @@ sub main {
                 die { status => 4, msg => "cannot open input '$path': $!" };
             }
             binmode $in, ':raw';
-            $mask->mask_stream($in, \*STDOUT);
+            if ($o{unmask}) {
+                my $c = $mask->unmask_stream($in, \*STDOUT);
+                $undo{$_} += $c->{$_} for keys %$c;
+            }
+            else {
+                $mask->mask_stream($in, \*STDOUT);
+            }
             close $in if $path ne '-';
         }
         close STDOUT or die { status => 4, msg => "IO_ERROR: cannot write output: $!" };
         0;
     };
     my $err = $@;
+    print STDERR "ipmask: warning: $undo{unknown} substitutes were not found in this map (check --key and --mode)\n"
+        if $undo{unknown};
     if ($o{stats} && $mask) {
-        my $s = $mask->stats;
+        my $s = $o{unmask} ? \%undo : $mask->stats;
         print STDERR "ipmask: $_=$s->{$_}\n" for sort keys %$s;
     }
     $mask->close if $mask;
@@ -111,6 +121,7 @@ ipmask - replace IP addresses in text with consistent pseudonyms
 
   ipmask --map-dir DIR --key KEY [--mode token|subnet|synthetic] [options] [FILE|-]...
   ipmask --map-dir DIR --key KEY --check-map [policy options]
+  ipmask --map-dir DIR --key KEY --mode MODE --unmask [FILE|-]...
 
   ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode token < tickets.txt > masked.txt
   ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode subnet --prefix4 24 --prefix6 64 alert.log
@@ -167,6 +178,15 @@ Print aggregate counts to stderr. Counts never include text or addresses.
 =item --check-map
 
 Validate the stored map read-only and print its counts to stderr.
+
+=item --unmask
+
+Restore original addresses in text masked earlier with the same C<--key>,
+C<--mode> and policy options. Never creates or changes the map. Originals
+come back in canonical form (lowercase, compressed IPv6). Substitutes not
+found in the map are left as they are and counted in a warning on stderr.
+Anyone who can run this can reverse the masking, so restrict access to the
+map directory.
 
 =item --help, --version
 

@@ -35,6 +35,7 @@ my %LABEL_RE = (
 );
 my @STATS = qw(records matches preserved replacements new_addresses
                new_synthetic commits suspicious);
+my @UNMASK_STATS = qw(records restored unknown);
 
 sub default_preserve { return @DEFAULT_PRESERVE }
 
@@ -332,16 +333,35 @@ sub reverse_lookup {
 sub mask_stream {
     my ($self, $in, $out) = @_;
     $self->_usable;
-    throw('BAD_ARGUMENT', 'mask_stream expects open input and output handles')
-        unless openhandle($in) && openhandle($out);
     my %before = %{ $self->{stats} };
+    $self->_stream($in, $out, sub { $self->mask_batch($_[0]) });
+    return { map { $_ => $self->{stats}{$_} - $before{$_} } @STATS };
+}
+
+sub unmask_stream {
+    my ($self, $in, $out) = @_;
+    $self->_usable;
+    my %c = map { $_ => 0 } @UNMASK_STATS;
+    $self->_stream($in, $out, sub {
+        my ($res, $k) = $self->_unmask($_[0]);
+        $c{$_} += $k->{$_} for @UNMASK_STATS;
+        $res;
+    });
+    return \%c;
+}
+
+# Shared record reader: $process maps an array ref of records to outputs.
+sub _stream {
+    my ($self, $in, $out, $process) = @_;
+    throw('BAD_ARGUMENT', 'stream methods expect open input and output handles')
+        unless openhandle($in) && openhandle($out);
     my ($maxrec, $maxn, $maxb) = @$self{qw(max_record_bytes batch_records batch_bytes)};
     my (@batch, $bbytes);
     $bbytes = 0;
 
     my $flush = sub {
         return unless @batch;
-        my $res = $self->mask_batch(\@batch);
+        my $res = $process->(\@batch);
         @batch  = ();
         $bbytes = 0;
         (print {$out} @$res) && $out->flush or throw('IO_ERROR', "cannot write output: $!");
@@ -371,7 +391,72 @@ sub mask_stream {
     }
     $add->($buf) if length $buf;
     $flush->();
-    return { map { $_ => $self->{stats}{$_} - $before{$_} } @STATS };
+}
+
+# Restore canonical originals for this mode's substitutes. Read-only: never
+# allocates or writes. Unknown substitutes are left as they are and counted.
+sub unmask_string {
+    my ($self, $text) = @_;
+    $self->_usable;
+    throw('BAD_ARGUMENT', 'unmask_string expects a defined string') unless defined $text && !ref $text;
+    my ($res, $c) = $self->_unmask([$text]);
+    return wantarray ? ($res->[0], $c) : $res->[0];
+}
+
+sub unmask_batch {
+    my ($self, $list) = @_;
+    $self->_usable;
+    my ($res, $c) = $self->_unmask($list);
+    return wantarray ? ($res, $c) : $res;
+}
+
+sub _unmask {
+    my ($self, $list) = @_;
+    throw('BAD_ARGUMENT', 'expected an array reference of defined strings')
+        unless ref $list eq 'ARRAY' && !grep { !defined || ref } @$list;
+    my $mode = $self->{mode};
+    my $re   = $LABEL_RE{$mode};
+
+    # Substitute spans: generated labels, or synthetic-pool addresses. Raw
+    # input can contain neither (RESERVED_LABEL, RESERVED_INPUT), so every
+    # such span in masked text came from this key and mode.
+    my (@found, %want);
+    for my $i (0 .. $#$list) {
+        my $s = $list->[$i];
+        my @spans;
+        if ($re) {
+            while ($s =~ /$re/g) { push @spans, [ $-[0], $+[0] - $-[0] ] }
+        }
+        else {
+            my ($hits) = scan($s);
+            my $pres = $self->{policy}{preserve_pk};
+            @spans = map { [ @$_[0, 1] ] } grep { in_pool($_->[2]) && !$pres->{ $_->[2] } } @$hits;
+        }
+        $want{ substr $s, $_->[0], $_->[1] } = undef for @spans;
+        $found[$i] = \@spans;
+    }
+    my $resolve = sub { $want{$_} = $self->{map}->reverse_label($_, $mode) for keys %want };
+    $resolve->();
+    if (grep { !defined } values %want) {    # maybe assigned by another process
+        $self->_locked(sub { $self->_refresh });
+        $resolve->();
+    }
+
+    my %c = (records => scalar @$list, restored => 0, unknown => 0);
+    my @out;
+    for my $i (0 .. $#$list) {
+        my $s = $list->[$i];
+        my ($pos, @parts) = (0);
+        for my $sp (@{ $found[$i] }) {
+            my $orig = $want{ substr $s, $sp->[0], $sp->[1] };
+            unless (defined $orig) { $c{unknown}++; next }
+            push @parts, substr($s, $pos, $sp->[0] - $pos), $orig;
+            $pos = $sp->[0] + $sp->[1];
+            $c{restored}++;
+        }
+        push @out, @parts ? join('', @parts, substr($s, $pos)) : "$s";
+    }
+    return (\@out, \%c);
 }
 
 sub stats {
@@ -594,6 +679,59 @@ Output is written batch by batch, so on failure the batches already
 committed may be visible downstream. No lock is held while waiting for
 input or writing output. A failed write can leave unused committed mappings;
 rerunning the same raw input reuses them.
+
+=head2 unmask_string($text)
+
+Returns C<$text> with this mode's substitutes replaced by the original
+addresses.
+
+=head2 unmask_batch(\@strings)
+
+The same for an array reference of strings; returns a new array reference.
+
+=head2 unmask_stream($in, $out)
+
+The same for newline-delimited records read from C<$in> and written to
+C<$out>.
+
+All three rebuild text masked earlier by this key and mode: every substitute of this
+instance's mode is replaced by its original address. Brackets, ports, CIDR
+suffixes, zone IDs and preserved addresses were never changed, so they come
+back as they were. These methods never allocate and never write the map.
+
+    my $original = $mask->unmask_string($masked);
+    my ($text, $counts) = $mask->unmask_string($masked);   # restored, unknown
+
+C<unmask_batch> returns a new array reference. In list context both return
+a second value, a hash reference with C<records>, C<restored> and C<unknown>
+counts. C<unmask_stream> reads and writes like L</"mask_stream($in, $out)">
+and returns those counts.
+
+Limits:
+
+=over 4
+
+=item *
+
+Originals come back in canonical form: C<FD00::A> is restored as
+C<fd00::a>. The exact input spelling is not stored.
+
+=item *
+
+Use the same key and mode that produced the text. Substitutes of another
+mode, and substitutes this map does not know (wrong key, or text edited
+after masking), are left unchanged and counted as C<unknown>.
+
+=item *
+
+Recognition is exact: raw input can never contain this mode's labels
+(C<RESERVED_LABEL>) or synthetic-pool addresses (C<RESERVED_INPUT>), so
+every match in masked text is a substitute.
+
+=back
+
+Like C<reverse_lookup>, unmasking discloses the originals: restrict it to
+trusted callers.
 
 =head2 stats
 

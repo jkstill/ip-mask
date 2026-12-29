@@ -25,6 +25,9 @@ my $prior = $mask->lookup('10.23.33.124');
 my $ip    = $mask->reverse_lookup($alias);
 my $batch = $mask->mask_batch([$summary, $description, @comments]);
 my $stats = $mask->mask_stream(\*STDIN, \*STDOUT);
+my $orig  = $mask->unmask_string($clean);
+my $list  = $mask->unmask_batch($batch);
+my $count = $mask->unmask_stream(\*STDIN, \*STDOUT);
 $mask->close;
 ~~~
 
@@ -33,6 +36,7 @@ $mask->close;
 - `mask_ip` accepts exactly one bare valid IP. Reject decorated or malformed values. `lookup` never allocates and returns undef when unassigned in this mode. Preserved addresses return themselves. `reverse_lookup` accepts an exact substitute and returns the canonical original or undef for unknown values. Restrict reverse lookup to trusted callers.
 - `mask_string` returns a new scalar. `mask_batch` accepts an array reference of defined strings, returns a new array reference in input order and commits once for the whole batch. Empty strings are valid. Do not modify caller data. Retain the input's byte or character semantics.
 - `mask_stream` accepts caller-owned handles, checks read and write errors and leaves handles open. Return per-call counts for records, matches, preserved occurrences, replacements, new addresses, new synthetic assignments and commits. Expose cumulative counts through `stats`. Never include raw text or IPs in statistics.
+- `unmask_string`, `unmask_batch` and `unmask_stream` recreate the original text from text masked with the same key, mode and policy. Replace every substitute of the instance's mode with its canonical original and leave all other text byte for byte. Never allocate or write the map. Leave unknown substitutes and other modes' labels unchanged and count them. Return `records`, `restored` and `unknown` counts from the stream method and as a second value in list context from the others. Reload once before reporting a substitute as unknown. Recognition relies on the reservation rules: raw input never contains the mode's labels or synthetic-pool addresses. Originals return in canonical form; exact input spelling is not stored. Restrict unmasking to trusted callers like reverse lookup.
 - `close` releases resources, is idempotent and prevents further use. No deferred writes in DESTROY. Exceptions must have stable error codes and safe messages without original addresses or ticket contents.
 
 ## Mapping rules
@@ -151,9 +155,10 @@ ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode token < tickets.txt > 
 ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode subnet --prefix4 24 --prefix6 64 alert.log
 ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode synthetic --stats listener.log
 ipmask --map-dir "$HOME/private/ipmaps" --key ACME --check-map
+ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode subnet --unmask masked.txt > restored.txt
 ~~~
 
-Accept zero or more input paths in order, with `-` for stdin. Write only transformed bytes to stdout. Send errors and optional aggregate statistics to stderr. Support `--help`, `--version`, `--strict`, `--require-existing`, repeatable `--preserve-add` and `--preserve-remove`, `--batch-records`, `--batch-bytes`, `--max-record-bytes` and `--lock-timeout`. No in-place editing. Exit 0 on success, 2 for usage, 3 for mapping or lock errors, 4 for input/output errors and 5 for rejected content or exhausted pools. Stop at first failure. Document that shell redirection can leave partial output.
+Accept zero or more input paths in order, with `-` for stdin. Write only transformed bytes to stdout. Send errors and optional aggregate statistics to stderr. Support `--help`, `--version`, `--strict`, `--require-existing`, repeatable `--preserve-add` and `--preserve-remove`, `--batch-records`, `--batch-bytes`, `--max-record-bytes` and `--lock-timeout`. Support `--unmask` to recreate original text; it requires an existing map, cannot be combined with `--check-map`, and warns on stderr with a count when substitutes are unknown. No in-place editing. Exit 0 on success, 2 for usage, 3 for mapping or lock errors, 4 for input/output errors and 5 for rejected content or exhausted pools. Stop at first failure. Document that shell redirection can leave partial output.
 
 ## Acceptance tests and delivery
 
@@ -166,6 +171,7 @@ Run `perl Makefile.PL`, `make` and `make test`. Include the following in the aut
 5. Fork competing writers against one key with shared and disjoint addresses. Assert no lost entries or duplicate aliases. Test stale cache reload, lock timeout, concurrent unrelated keys and interrupted writers before and after rename.
 6. Inject invalid JSON, duplicate keys, mismatched policies, symlinks, permission errors, disk write failures, broken pipes and oversized records. Verify safe diagnostics, map integrity and successful retries.
 7. Confirm no revision change on a read-only repeat pass and at most one snapshot write per changed batch after initialization. Supply a reproducible benchmark with one million occurrences, reporting distinct count, throughput, peak RSS, snapshot bytes and commit count. Do not claim unmeasured results.
+8. Recreate original text from masked output in every mode through string, batch, stream and CLI, preserving ports, brackets, CIDRs, zones, preserved addresses, CRLF and missing final newlines. Verify canonical restoration of noncanonical spellings, unknown and foreign substitutes left intact and counted, preserved pool addresses not counted, reload of substitutes assigned by another process, a wrong key restoring nothing, and no map change or allocation.
 
 Deliver `lib/Net/IP/Pseudonymizer.pm`, supporting modules as needed, `bin/ipmask`, `Makefile.PL`, `t/`, `examples/`, `bench/` and `README.md`. Include sample data only. Exclude real mappings from the distribution.
 

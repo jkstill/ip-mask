@@ -77,6 +77,23 @@ is($rc, 5, 'record too large');
 ($rc) = run(undef, '--map-dir', newdir(), '--key', 'NEW', '--require-existing');
 is($rc, 3, 'require-existing');
 
+# --unmask round trip.
+{
+    my $d = newdir();
+    my @k = ('--map-dir', $d, '--key', 'RT', '--mode', 'subnet');
+    my $orig = "a 10.7.0.1:1521\r\nb [fd00::7]:443 8.8.8.8\nc 10.7.0.2";
+    my ($rc1, $masked) = run($orig, @k);
+    is($rc1, 0, 'mask for round trip');
+    my ($rc2, $back, $e2) = run($masked . "\nd NET4-009-IP009", @k, '--unmask', '--stats');
+    is($rc2, 0, '--unmask');
+    is($back, "$orig\nd NET4-009-IP009", 'unmask restores the original bytes');
+    like($e2, qr/warning: 1 substitutes were not found/, 'unknown substitutes reported');
+    like($e2, qr/^ipmask: restored=3$/m, 'unmask stats');
+    unlike($e2, qr/10\.7\.0/, 'stderr carries no addresses');
+    is((run($masked, '--map-dir', newdir(), '--key', 'RT', '--unmask'))[0], 3, '--unmask needs an existing map');
+    is((run(undef, @k, '--unmask', '--check-map'))[0], 2, '--unmask with --check-map is a usage error');
+}
+
 # Broken pipe: downstream closes early.
 {
     my $big = join '', map { "10.9.0.1 line $_\n" } 1 .. 50_000;

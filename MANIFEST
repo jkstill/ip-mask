@@ -22,4 +22,5 @@ t/06-cli.t
 t/07-example.t
 t/08-concurrency.t
 t/09-faults.t
+t/10-unmask.t
 t/lib/TestUtil.pm

@@ -74,6 +74,33 @@ The same input in each mode, on a fresh map:
 All modes of one key share one map, so switching modes never changes earlier
 assignments. Padding widths are minima (`NET4-001-IP1000` after 999 hosts).
 
+## Restoring original text
+
+Masked text can be turned back into the original with the same map, key and
+mode (and the same policy options):
+
+```bash
+ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode subnet --unmask masked.txt > restored.txt
+```
+
+```perl
+my $original = $mask->unmask_string($masked);
+my ($text, $counts) = $mask->unmask_string($masked);   # restored, unknown
+my $list     = $mask->unmask_batch(\@masked_fields);
+my $counts   = $mask->unmask_stream(\*STDIN, \*STDOUT);
+```
+
+Unmasking only reads the map; it never creates or changes it. Ports,
+brackets, CIDR suffixes, zone IDs, preserved addresses and all other text
+come back exactly. Addresses come back in canonical form: `FD00::A` returns
+as `fd00::a`. Substitutes the map does not know (wrong key or mode, edited
+text) are left unchanged, counted, and reported as a warning by `ipmask`.
+
+Matching is exact because raw input can never contain that mode's labels or,
+for synthetic mode, documentation-pool addresses: those are rejected when
+masking (`RESERVED_LABEL`, `RESERVED_INPUT`). Anyone with read access to the
+map can reverse the masking, so protect the map directory accordingly.
+
 ## Preservation
 
 These addresses are left as written by default: `0.0.0.0 127.0.0.1 :: ::1`,
