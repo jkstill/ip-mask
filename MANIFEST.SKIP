@@ -1,0 +1,6 @@
+#!include_default
+^Net-IP-Pseudonymizer-
+\.ppd$
+^ipmask-spec\.md$
+\.lock$
+\.tmp$

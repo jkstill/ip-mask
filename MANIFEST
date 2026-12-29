@@ -1,0 +1,24 @@
+bench/bench.pl
+bin/ipmask
+examples/jira-mask.pl
+examples/key-map.json
+examples/sample-issues.json
+lib/Net/IP/Pseudonymizer.pm
+lib/Net/IP/Pseudonymizer/Address.pm
+lib/Net/IP/Pseudonymizer/Error.pm
+lib/Net/IP/Pseudonymizer/Map.pm
+lib/Net/IP/Pseudonymizer/Store.pm
+Makefile.PL
+MANIFEST			This list of files
+MANIFEST.SKIP
+README.md
+t/01-address.t
+t/02-modes.t
+t/03-store.t
+t/04-synthetic.t
+t/05-stream.t
+t/06-cli.t
+t/07-example.t
+t/08-concurrency.t
+t/09-faults.t
+t/lib/TestUtil.pm
