@@ -1,0 +1,8 @@
+/Makefile
+/Makefile.old
+/MYMETA.*
+/blib/
+/pm_to_blib
+/Net-IP-Pseudonymizer-*
+*.lock
+*.tmp
