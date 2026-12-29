@@ -7,3 +7,4 @@
 *.lock
 *.tmp
 /*.ppd
+/MANIFEST.bak

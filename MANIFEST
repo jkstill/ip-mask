@@ -1,5 +1,6 @@
 bench/bench.pl
 bin/ipmask
+DEVELOPER.md
 examples/jira-mask.pl
 examples/key-map.json
 examples/sample-issues.json
