@@ -94,7 +94,7 @@ code.
 The release tarball contains exactly the files listed in `MANIFEST`.
 `MANIFEST.SKIP` lists patterns that are never included (build output, lock
 and temp files, generated `.ppd` files and the internal spec
-`ipmask-spec.md`).
+`ipmask-spec.md`, which is kept locally and is not tracked in Git).
 
 After adding, removing or renaming any file:
 
