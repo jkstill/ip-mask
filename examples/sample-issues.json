@@ -1,0 +1,62 @@
+[
+  {
+    "id": "20001",
+    "key": "OPS-101",
+    "fields": {
+      "project": { "id": "10001", "key": "OPS" },
+      "summary": "Listener on 10.20.30.40:1521 refusing connections",
+      "environment": "Primary 10.20.30.40, standby 10.20.30.41, DNS 8.8.8.8",
+      "description": {
+        "type": "doc",
+        "version": 1,
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "tnsnames entry: (HOST=10.20.30.40)(PORT=1521). Status page: " },
+              {
+                "type": "text",
+                "text": "status",
+                "marks": [ { "type": "link", "attrs": { "href": "http://10.20.30.40:8080/status" } } ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Failover target was 10.20." },
+              { "type": "text", "text": "30.41", "marks": [ { "type": "strong" } ] },
+              { "type": "text", "text": " after the switch." }
+            ]
+          }
+        ]
+      },
+      "comment": {
+        "comments": [
+          {
+            "id": "1",
+            "body": {
+              "type": "doc",
+              "version": 1,
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [ { "type": "text", "text": "App tier [fd00::12]:443 also affected." } ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "20002",
+    "key": "NET-7",
+    "fields": {
+      "project": { "id": "10002", "key": "NET" },
+      "summary": "Route flap between 10.20.30.40 and 172.16.5.9",
+      "description": "Plain-text description: gateway 172.16.5.1, loopback 127.0.0.1."
+    }
+  }
+]

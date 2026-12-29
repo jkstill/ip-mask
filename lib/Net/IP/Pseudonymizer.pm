@@ -3,8 +3,11 @@ package Net::IP::Pseudonymizer;
 use 5.016003;
 use strict;
 use warnings;
+use bytes ();
 use Digest::SHA qw(sha256_hex);
 use Encode ();
+use IO::Handle ();
+use Scalar::Util qw(openhandle);
 use Net::IP::Pseudonymizer::Address qw(parse_ip canonical scan in_pool mapped_v4);
 use Net::IP::Pseudonymizer::Error qw(throw);
 use Net::IP::Pseudonymizer::Map;
@@ -20,9 +23,12 @@ our @DEFAULT_PRESERVE = qw(
     2001:4860:4860::8888 2001:4860:4860::8844
 );
 
+our $CHUNK_SIZE = 65536;    # mask_stream read size; tests vary it
+
 my %MODES = map { $_ => 1 } qw(token subnet synthetic);
-my %OPTS  = map { $_ => 1 } qw(map_dir key mode prefix4 prefix6 preserve_add
-                               preserve_remove strict require_existing lock_timeout);
+my @POLICY_OPTS = qw(map_dir key prefix4 prefix6 preserve_add preserve_remove);
+my %OPTS  = map { $_ => 1 } @POLICY_OPTS, qw(mode strict require_existing lock_timeout
+                                             batch_records batch_bytes max_record_bytes);
 my %LABEL_RE = (
     token  => qr/(?<![0-9A-Za-z_])IP[46]-[0-9]{6,}(?![0-9A-Za-z_])/,
     subnet => qr/(?<![0-9A-Za-z_])NET[46]-[0-9]{3,}-IP[0-9]{3,}(?![0-9A-Za-z_])/,
@@ -32,17 +38,33 @@ my @STATS = qw(records matches preserved replacements new_addresses
 
 sub default_preserve { return @DEFAULT_PRESERVE }
 
-sub new {
-    my ($class, %o) = @_;
-    for (sort keys %o) { throw('BAD_ARGUMENT', "unknown option '$_'") unless $OPTS{$_} }
-    my $key = $o{key};
+# Options shared by new and check_map. Returns (key, policy, stem).
+sub _common {
+    my ($o, $allowed) = @_;
+    for (sort keys %$o) { throw('BAD_ARGUMENT', "unknown option '$_'") unless $allowed->{$_} }
+    my $key = $o->{key};
     _check_key($key);
     throw('BAD_ARGUMENT', 'map_dir is required')
-        unless defined $o{map_dir} && !ref $o{map_dir} && length $o{map_dir};
+        unless defined $o->{map_dir} && !ref $o->{map_dir} && length $o->{map_dir};
+    my $p4 = _prefix($o->{prefix4}, 24, 32,  'prefix4');
+    my $p6 = _prefix($o->{prefix6}, 64, 128, 'prefix6');
+    return ($key, _policy($p4, $p6, $o->{preserve_add}, $o->{preserve_remove}),
+            sha256_hex(Encode::encode('UTF-8', $key)));
+}
+
+sub _posint {
+    my ($v, $default, $name) = @_;
+    return $default unless defined $v;
+    throw('BAD_ARGUMENT', "$name must be a positive integer")
+        unless !ref $v && $v =~ /\A[1-9][0-9]{0,15}\z/;
+    return $v + 0;
+}
+
+sub new {
+    my ($class, %o) = @_;
+    my ($key, $policy, $stem) = _common(\%o, \%OPTS);
     my $mode = defined $o{mode} ? $o{mode} : 'token';
     throw('BAD_ARGUMENT', 'mode must be token, subnet or synthetic') unless $MODES{$mode};
-    my $p4 = _prefix($o{prefix4}, 24, 32,  'prefix4');
-    my $p6 = _prefix($o{prefix6}, 64, 128, 'prefix6');
     my $lt = defined $o{lock_timeout} ? $o{lock_timeout} : 30;
     throw('BAD_ARGUMENT', 'lock_timeout must be a nonnegative number')
         unless !ref $lt && $lt =~ /\A[0-9]+(?:\.[0-9]+)?\z/;
@@ -51,14 +73,17 @@ sub new {
         key      => $key,
         mode     => $mode,
         strict   => !!$o{strict},
-        policy   => _policy($p4, $p6, $o{preserve_add}, $o{preserve_remove}),
+        policy   => $policy,
         label_re => $LABEL_RE{$mode},
         pid      => $$,
         stats    => { map { $_ => 0 } @STATS },
+        batch_records    => _posint($o{batch_records},    1000,       'batch_records'),
+        batch_bytes      => _posint($o{batch_bytes},      1 << 20,    'batch_bytes'),
+        max_record_bytes => _posint($o{max_record_bytes}, 16 << 20,   'max_record_bytes'),
     }, $class;
     $self->{store} = Net::IP::Pseudonymizer::Store->new(
         dir     => $o{map_dir},
-        stem    => sha256_hex(Encode::encode('UTF-8', $key)),
+        stem    => $stem,
         timeout => $lt,
     );
     $self->_locked(sub {
@@ -302,9 +327,85 @@ sub reverse_lookup {
     return $self->{map}->reverse_label($alias, $self->{mode});
 }
 
+# Newline-delimited records, batched; output written only after each batch
+# has committed. No lock is held while reading or writing the handles.
+sub mask_stream {
+    my ($self, $in, $out) = @_;
+    $self->_usable;
+    throw('BAD_ARGUMENT', 'mask_stream expects open input and output handles')
+        unless openhandle($in) && openhandle($out);
+    my %before = %{ $self->{stats} };
+    my ($maxrec, $maxn, $maxb) = @$self{qw(max_record_bytes batch_records batch_bytes)};
+    my (@batch, $bbytes);
+    $bbytes = 0;
+
+    my $flush = sub {
+        return unless @batch;
+        my $res = $self->mask_batch(\@batch);
+        @batch  = ();
+        $bbytes = 0;
+        (print {$out} @$res) && $out->flush or throw('IO_ERROR', "cannot write output: $!");
+    };
+    my $add = sub {
+        my $len = bytes::length($_[0]);    # UTF-8 length for character strings
+        throw('RECORD_TOO_LARGE', 'record exceeds max_record_bytes') if $len > $maxrec;
+        push @batch, $_[0];
+        $bbytes += $len;
+        $flush->() if @batch >= $maxn || $bbytes >= $maxb;
+    };
+
+    my ($buf, $scan) = ('', 0);
+    while (1) {
+        my $n = read $in, $buf, $CHUNK_SIZE, length $buf;
+        throw('IO_ERROR', "cannot read input: $!") unless defined $n;
+        my $start = 0;
+        while ((my $nl = index $buf, "\n", $scan) >= 0) {
+            $add->(substr $buf, $start, $nl + 1 - $start);
+            $start = $scan = $nl + 1;
+        }
+        substr($buf, 0, $start, '') if $start;
+        $scan = length $buf;
+        throw('RECORD_TOO_LARGE', 'record exceeds max_record_bytes')
+            if bytes::length($buf) > $maxrec;
+        last unless $n;
+    }
+    $add->($buf) if length $buf;
+    $flush->();
+    return { map { $_ => $self->{stats}{$_} - $before{$_} } @STATS };
+}
+
 sub stats {
     my ($self) = @_;
     return { %{ $self->{stats} } };
+}
+
+# Spans [start, length] of valid address literals in $text, preserved or
+# not. For callers that must detect addresses split across rich-text nodes.
+sub address_spans {
+    my ($class, $text) = @_;
+    throw('BAD_ARGUMENT', 'address_spans expects a defined string') unless defined $text && !ref $text;
+    my ($hits) = scan($text);
+    return [ map { [ $_->[0], $_->[1] ] } @$hits ];
+}
+
+# Read-only validation of a stored map against a policy. Takes no lock and
+# creates no files; snapshots are replaced atomically, so a read is complete.
+sub check_map {
+    my ($class, %o) = @_;
+    my ($key, $policy, $stem) = _common(\%o, { map { $_ => 1 } @POLICY_OPTS });
+    my $store = Net::IP::Pseudonymizer::Store->new(dir => $o{map_dir}, stem => $stem, readonly => 1);
+    my $bytes = $store->read;
+    throw('MAP_MISSING', 'map file does not exist') unless defined $bytes;
+    my $m = Net::IP::Pseudonymizer::Map->load($bytes, $key, $policy);
+    $store->close;
+    my @fam = map { substr($_, 0, 1) } keys %{ $m->{addr} };
+    return {
+        revision  => $m->{revision},
+        ipv4      => scalar(grep { $_ eq '4' } @fam),
+        ipv6      => scalar(grep { $_ eq '6' } @fam),
+        groups    => scalar(keys %{ $m->{groups} }),
+        synthetic => scalar(keys %{ $m->{syn} }),
+    };
 }
 
 sub close {
@@ -343,6 +444,7 @@ Net::IP::Pseudonymizer - consistent, reversible pseudonyms for IP literals in te
     my $prior = $mask->lookup('10.23.33.124');
     my $ip    = $mask->reverse_lookup($alias);
     my $batch = $mask->mask_batch([$summary, $description, @comments]);
+    my $stats = $mask->mask_stream(\*STDIN, \*STDOUT);
     $mask->close;
 
 =head1 DESCRIPTION
@@ -435,6 +537,13 @@ empty map.
 
 Seconds to wait for the collection lock. Default 30.
 
+=item batch_records, batch_bytes, max_record_bytes
+
+Limits for C<mask_stream>: a batch is committed after 1,000 records or
+1 MiB, whichever comes first; a single record larger than 16 MiB raises
+C<RECORD_TOO_LARGE>. Bytes are counted as UTF-8 length for character
+strings.
+
 =back
 
 The prefixes and the preservation set form the collection's policy, which is
@@ -472,6 +581,20 @@ substitute in this mode yet.
 Returns the canonical original address for an exact substitute produced in
 this instance's mode, or undef. Restrict to trusted callers.
 
+=head2 mask_stream($in, $out)
+
+Reads newline-delimited records from C<$in> in fixed-size chunks, masks them
+in batches and prints each batch to C<$out> after its commit. A final record
+without a newline is processed and written without one. Handles belong to
+the caller and stay open; their layers decide byte or character semantics.
+Read and write errors raise C<IO_ERROR>. Returns a hash reference of counts
+for this call, with the same names as L</stats>.
+
+Output is written batch by batch, so on failure the batches already
+committed may be visible downstream. No lock is held while waiting for
+input or writing output. A failed write can leave unused committed mappings;
+rerunning the same raw input reuses them.
+
 =head2 stats
 
 Returns a hash reference of cumulative counts: C<records>, C<matches>,
@@ -481,6 +604,21 @@ C<commits>, C<suspicious>. Never contains text or addresses.
 =head2 default_preserve
 
 Returns a copy of the default preservation list.
+
+=head2 address_spans($text)
+
+Class method. Returns an array reference of C<[start, length]> pairs for
+every valid address literal in C<$text>, preserved or not, using the same
+detection as masking. Useful for finding addresses split across rich-text
+nodes.
+
+=head2 check_map(%options)
+
+Class method. Validates a stored map read-only, without locking or creating
+files. Takes C<map_dir>, C<key>, C<prefix4>, C<prefix6>, C<preserve_add> and
+C<preserve_remove>, which must match the stored policy. Returns a hash
+reference with C<revision>, C<ipv4>, C<ipv6>, C<groups> and C<synthetic>
+counts, or raises the same errors as loading.
 
 =head2 close
 
@@ -568,7 +706,8 @@ use. Independent clones of a map cannot coordinate through local locks.
 Errors are L<Net::IP::Pseudonymizer::Error> objects with these codes:
 C<BAD_ARGUMENT>, C<BAD_KEY>, C<BAD_MAP_DIR>, C<BAD_MAP_FILE>,
 C<MAP_MISSING>, C<MAP_CORRUPT>, C<MAP_SCHEMA>, C<MAP_KEY_MISMATCH>,
-C<MAP_POLICY_MISMATCH>, C<MAP_CONFLICT>, C<LOCK_TIMEOUT>, C<IO_ERROR>,
+C<MAP_POLICY_MISMATCH>, C<MAP_CONFLICT>, C<MAP_IO_ERROR> (map or lock
+file), C<LOCK_TIMEOUT>, C<IO_ERROR> (stream handles), C<RECORD_TOO_LARGE>,
 C<COMMIT_UNCERTAIN>, C<ID_OVERFLOW>, C<POOL_EXHAUSTED>, C<RESERVED_INPUT>,
 C<RESERVED_LABEL>, C<SUSPICIOUS_INPUT>, C<CLOSED>, C<FORKED>.
 

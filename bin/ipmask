@@ -1,0 +1,196 @@
+#!/usr/bin/env perl
+
+use 5.016003;
+use strict;
+use warnings;
+use Encode ();
+use Getopt::Long qw(GetOptionsFromArray);
+use Pod::Usage qw(pod2usage);
+use Scalar::Util qw(blessed);
+use Net::IP::Pseudonymizer;
+
+my %EXIT = (
+    BAD_ARGUMENT => 2, BAD_KEY => 2,
+    IO_ERROR     => 4,
+    map({ $_ => 5 } qw(RESERVED_INPUT RESERVED_LABEL SUSPICIOUS_INPUT POOL_EXHAUSTED RECORD_TOO_LARGE)),
+);    # everything else (map, lock, store, state) exits 3
+
+exit main(@ARGV);
+
+sub fail {
+    my ($status, $msg) = @_;
+    print STDERR "ipmask: $msg\n";
+    return $status;
+}
+
+sub main {
+    my @argv = @_;
+    my %o = (mode => 'token', 'preserve-add' => [], 'preserve-remove' => []);
+    Getopt::Long::Configure(qw(no_ignore_case no_auto_abbrev));
+    GetOptionsFromArray(\@argv, \%o, qw(
+        map-dir=s key=s mode=s prefix4=s prefix6=s strict require-existing
+        preserve-add=s@ preserve-remove=s@ batch-records=s batch-bytes=s
+        max-record-bytes=s lock-timeout=s stats check-map help version
+    )) or return fail(2, 'invalid options (see --help)');
+    pod2usage(-exitval => 'NOEXIT', -verbose => 1, -output => \*STDOUT), return 0 if $o{help};
+    print("ipmask $Net::IP::Pseudonymizer::VERSION\n"), return 0 if $o{version};
+    return fail(2, '--map-dir and --key are required') unless defined $o{'map-dir'} && defined $o{key};
+
+    my $key = eval { Encode::decode('UTF-8', $o{key}, Encode::FB_CROAK) };
+    return fail(2, 'BAD_KEY: key is not valid UTF-8') unless defined $key;
+
+    my %policy = (
+        map_dir         => $o{'map-dir'},
+        key             => $key,
+        prefix4         => $o{prefix4},
+        prefix6         => $o{prefix6},
+        preserve_add    => $o{'preserve-add'},
+        preserve_remove => $o{'preserve-remove'},
+    );
+
+    if ($o{'check-map'}) {
+        return fail(2, '--check-map takes no input files') if @argv;
+        my $r = eval { Net::IP::Pseudonymizer->check_map(%policy) };
+        return error_exit($@) unless $r;
+        print STDERR "ipmask: map OK: $_=$r->{$_}\n" for qw(revision ipv4 ipv6 groups synthetic);
+        return 0;
+    }
+
+    $SIG{PIPE} = 'IGNORE';    # a closed downstream becomes a write error, exit 4
+    binmode STDOUT, ':raw';
+    my $mask;
+    my $status = eval {
+        $mask = Net::IP::Pseudonymizer->new(
+            %policy,
+            mode             => $o{mode},
+            strict           => $o{strict},
+            require_existing => $o{'require-existing'},
+            batch_records    => $o{'batch-records'},
+            batch_bytes      => $o{'batch-bytes'},
+            max_record_bytes => $o{'max-record-bytes'},
+            lock_timeout     => $o{'lock-timeout'},
+        );
+        for my $path (@argv ? @argv : '-') {
+            my $in;
+            if ($path eq '-') {
+                $in = \*STDIN;
+            }
+            elsif (!open $in, '<', $path) {
+                die { status => 4, msg => "cannot open input '$path': $!" };
+            }
+            binmode $in, ':raw';
+            $mask->mask_stream($in, \*STDOUT);
+            close $in if $path ne '-';
+        }
+        close STDOUT or die { status => 4, msg => "IO_ERROR: cannot write output: $!" };
+        0;
+    };
+    my $err = $@;
+    if ($o{stats} && $mask) {
+        my $s = $mask->stats;
+        print STDERR "ipmask: $_=$s->{$_}\n" for sort keys %$s;
+    }
+    $mask->close if $mask;
+    return defined $status ? $status : error_exit($err);
+}
+
+sub error_exit {
+    my ($e) = @_;
+    return fail($e->{status}, $e->{msg}) if ref $e eq 'HASH';
+    return fail($EXIT{ $e->code } || 3, "$e") if blessed $e && $e->can('code');
+    return fail(3, 'internal error');
+}
+
+__END__
+
+=head1 NAME
+
+ipmask - replace IP addresses in text with consistent pseudonyms
+
+=head1 SYNOPSIS
+
+  ipmask --map-dir DIR --key KEY [--mode token|subnet|synthetic] [options] [FILE|-]...
+  ipmask --map-dir DIR --key KEY --check-map [policy options]
+
+  ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode token < tickets.txt > masked.txt
+  ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode subnet --prefix4 24 --prefix6 64 alert.log
+  ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode synthetic --stats listener.log
+  ipmask --map-dir "$HOME/private/ipmaps" --key ACME --check-map
+
+=head1 OPTIONS
+
+=over 4
+
+=item --map-dir DIR
+
+Existing private directory holding the maps (owned by you, not writable by
+group or others).
+
+=item --key KEY
+
+Collection key (UTF-8). Use a stable client or project ID.
+
+=item --mode MODE
+
+C<token> (default), C<subnet> or C<synthetic>.
+
+=item --prefix4 N, --prefix6 N
+
+Subnet grouping prefixes, defaults 24 and 64. Part of the stored policy.
+
+=item --preserve-add IP, --preserve-remove IP
+
+Repeatable changes to the default preservation list. Part of the stored
+policy, so later runs and C<--check-map> must pass the same values.
+
+=item --strict
+
+Reject input containing malformed address candidates.
+
+=item --require-existing
+
+Fail if the map does not exist yet instead of creating it.
+
+=item --batch-records N, --batch-bytes N, --max-record-bytes N
+
+Batch limits (default 1000 records or 1048576 bytes) and the largest
+allowed single line (default 16777216 bytes).
+
+=item --lock-timeout SECONDS
+
+Default 30.
+
+=item --stats
+
+Print aggregate counts to stderr. Counts never include text or addresses.
+
+=item --check-map
+
+Validate the stored map read-only and print its counts to stderr.
+
+=item --help, --version
+
+=back
+
+=head1 DESCRIPTION
+
+Reads the named files in order (C<-> or no files means stdin) and writes
+only the transformed bytes to stdout. Errors go to stderr. Processing stops
+at the first failure. Each file is processed separately: a last line without
+a newline is not joined to the next file. There is no in-place editing.
+
+Output is written batch by batch after each batch's mappings are committed.
+On failure, earlier batches are already on stdout, and with shell
+redirection C<< > file >> that file is left partially written. Write to a
+temporary file and rename it on success if that matters.
+
+=head1 EXIT STATUS
+
+  0  success
+  2  usage error or invalid key
+  3  mapping, lock or map file error
+  4  input or output error (including a closed pipe)
+  5  rejected content (reserved input or label, strict mode, record too
+     large) or exhausted synthetic pool
+
+=cut

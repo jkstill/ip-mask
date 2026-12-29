@@ -28,10 +28,11 @@ sub new {
         json    => "$dir/$a{stem}.json",
         timeout => $a{timeout},
     }, $class;
+    return $self if $a{readonly};    # validation only: no lock file, no writes
     my $lfh;
     unless (sysopen($lfh, "$dir/$a{stem}.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0600)) {
         throw('BAD_MAP_FILE', 'lock file is a symbolic link') if $!{ELOOP};
-        throw('IO_ERROR', "cannot open lock file: $!");
+        throw('MAP_IO_ERROR', "cannot open lock file: $!");
     }
     _check_fh($lfh, 'lock file');
     $self->{lfh} = $lfh;
@@ -50,7 +51,7 @@ sub lock {
     my ($self) = @_;
     my $deadline = Time::HiRes::time() + $self->{timeout};
     until (flock $self->{lfh}, LOCK_EX | LOCK_NB) {
-        throw('IO_ERROR', "cannot lock map: $!") unless $!{EWOULDBLOCK} || $!{EAGAIN} || $!{EINTR};
+        throw('MAP_IO_ERROR', "cannot lock map: $!") unless $!{EWOULDBLOCK} || $!{EAGAIN} || $!{EINTR};
         throw('LOCK_TIMEOUT', 'timed out waiting for the map lock')
             if Time::HiRes::time() >= $deadline;
         Time::HiRes::sleep(0.02);
@@ -74,14 +75,14 @@ sub read {
     unless (sysopen($fh, $self->{json}, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)) {
         return undef if $!{ENOENT};
         throw('BAD_MAP_FILE', 'map file is a symbolic link') if $!{ELOOP};
-        throw('IO_ERROR', "cannot open map file: $!");
+        throw('MAP_IO_ERROR', "cannot open map file: $!");
     }
     _check_fh($fh, 'map file');
     binmode $fh;
     my ($data, $buf) = ('', '');
     while (1) {
         my $n = sysread $fh, $buf, 1 << 20;
-        throw('IO_ERROR', "cannot read map file: $!") unless defined $n;
+        throw('MAP_IO_ERROR', "cannot read map file: $!") unless defined $n;
         last unless $n;
         $data .= $buf;
     }
@@ -110,7 +111,7 @@ sub write {
     my $tmp = eval {
         File::Temp->new(DIR => $self->{dir}, TEMPLATE => "$self->{stem}.XXXXXXXX",
                         SUFFIX => '.tmp', UNLINK => 0);
-    } or throw('IO_ERROR', 'cannot create temporary map file');
+    } or throw('MAP_IO_ERROR', 'cannot create temporary map file');
     my $tname = $tmp->filename;
     my $ok = eval {
         binmode $tmp;
@@ -127,12 +128,12 @@ sub write {
     unless ($ok) {
         (my $why = $@) =~ s/\n\z//;
         unlink $tname;
-        throw('IO_ERROR', "cannot write map file ($why)");
+        throw('MAP_IO_ERROR', "cannot write map file ($why)");
     }
     unless (rename $tname, $self->{json}) {
         my $why = "$!";
         unlink $tname;
-        throw('IO_ERROR', "cannot replace map file ($why)");
+        throw('MAP_IO_ERROR', "cannot replace map file ($why)");
     }
 
     # The new snapshot is visible. Failures from here on leave the commit
