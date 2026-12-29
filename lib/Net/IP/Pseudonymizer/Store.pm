@@ -97,6 +97,11 @@ sub _hold {
     $self->{rfh}   = $fh;
 }
 
+# Test hook: called with a point name (write, sync, rename, dirsync); a die
+# there simulates a failure at that point. Never set in production.
+our $FAULT;
+sub _fault { $FAULT->($_[0]) if $FAULT }
+
 sub invalidate { delete @{ $_[0] }{qw(ident rfh)} }
 
 sub is_current {
@@ -115,12 +120,14 @@ sub write {
     my $tname = $tmp->filename;
     my $ok = eval {
         binmode $tmp;
+        _fault(q{write});
         my $off = 0;
         while ($off < length $bytes) {
             my $n = syswrite $tmp, $bytes, length($bytes) - $off, $off;
             die "write: $!\n" unless defined $n;
             $off += $n;
         }
+        _fault(q{sync});
         $tmp->sync  or die "sync: $!\n";
         CORE::close($tmp) or die "close: $!\n";
         1;
@@ -130,8 +137,8 @@ sub write {
         unlink $tname;
         throw('MAP_IO_ERROR', "cannot write map file ($why)");
     }
-    unless (rename $tname, $self->{json}) {
-        my $why = "$!";
+    unless (eval { _fault(q{rename}); 1 } && rename $tname, $self->{json}) {
+        (my $why = $@ || "$!") =~ s/\n\z//;
         unlink $tname;
         throw('MAP_IO_ERROR', "cannot replace map file ($why)");
     }
@@ -140,6 +147,7 @@ sub write {
     # uncertain: drop the identity so the next transaction reloads.
     $self->invalidate;
     my $ok2 = eval {
+        _fault(q{dirsync});
         sysopen(my $dh, $self->{dir}, O_RDONLY) or die;
         $dh->sync or die;
         CORE::close($dh);

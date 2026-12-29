@@ -164,6 +164,21 @@ Never regex-rewrite serialized JSON, and never derive the key from ticket
 text. In a real pipeline, checkpoint the Jira cursor only after the sanitized
 destination accepts a batch.
 
+## Benchmark
+
+```bash
+perl bench/bench.pl                     # 1,000,000 occurrences, two workloads
+perl bench/bench.pl --high 500000 --mode subnet
+```
+
+The input is generated deterministically. Each workload runs in its own
+process on a fresh map and reports distinct addresses, elapsed time,
+occurrences per second, input MiB/s, peak RSS (VmHWM), final snapshot size
+and commit count. Results depend on the machine; run it where you deploy.
+Every changed batch rewrites the whole snapshot, so high-cardinality input
+with small batches is dominated by snapshot writes; raise `--batch-records`
+(or `batch_records`) for bulk loads.
+
 ## Layout
 
 - `lib/Net/IP/Pseudonymizer.pm`: public API
@@ -171,4 +186,5 @@ destination accepts a batch.
   state and JSON format, file storage and locking, exceptions
 - `bin/ipmask`: command-line filter
 - `examples/`: Jira example with sample data only
+- `bench/`: reproducible benchmark
 - `t/`: test suite
