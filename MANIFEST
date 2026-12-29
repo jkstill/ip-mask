@@ -24,4 +24,6 @@ t/08-concurrency.t
 t/09-faults.t
 t/10-unmask.t
 t/11-ignore.t
+t/12-tools.t
 t/lib/TestUtil.pm
+tools/suspicious-shapes.pl

@@ -159,6 +159,9 @@ ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode subnet \
 - Ignored text is still rejected if it contains a literal label or, once a
   key uses synthetic mode, a documentation-pool address, so unmasking stays
   exact.
+- To find formats worth ignoring, run `perl tools/suspicious-shapes.pl FILE`:
+  it lists the shapes of suspicious candidates (for example `99.99.99.99`)
+  with counts and a first line number, without printing any values.
 - Patterns are a disclosure decision, like the preservation list: a greedy
   pattern such as `version .*` swallows the rest of the line, including any
   real address on it. Prefer narrow patterns and check the `ignored` count.
@@ -250,4 +253,5 @@ with small batches is dominated by snapshot writes; raise `--batch-records`
 - `bin/ipmask`: command-line filter
 - `examples/`: Jira example with sample data only
 - `bench/`: reproducible benchmark
+- `tools/suspicious-shapes.pl`: lists the shapes of suspicious candidates (digits as `9`, hex letters as `x`) with counts, to find formats worth an ignore pattern
 - `t/`: test suite

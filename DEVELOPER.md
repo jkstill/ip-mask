@@ -16,6 +16,7 @@ documentation is in `README.md`, `perldoc Net::IP::Pseudonymizer` and
 | `bin/ipmask` | Thin CLI: options, error code to exit status mapping |
 | `examples/` | Jira example with sample data only |
 | `bench/bench.pl` | Reproducible benchmark |
+| `tools/suspicious-shapes.pl` | Diagnostic: shapes of suspicious candidates, without values |
 | `t/` | Test suite; `t/lib/TestUtil.pm` holds shared helpers |
 
 Keep detection, allocation and persistence logic in the modules. The CLI and
@@ -52,6 +53,7 @@ podchecker lib/Net/IP/Pseudonymizer.pm lib/Net/IP/Pseudonymizer/*.pm bin/ipmask
 | `09-faults.t` | Injected write failures, killed writers, permissions, write counts, stream I/O errors |
 | `10-unmask.t` | Restoring original text in every mode, unknown substitutes, read-only behavior |
 | `11-ignore.t` | Ignore patterns and files, partial overlaps, reserved checks inside ignored text |
+| `12-tools.t` | `tools/suspicious-shapes.pl` output and agreement with the module count |
 
 Tests must not depend on the network, on root, or on files outside their own
 temporary directories. Use `newdir()` from `TestUtil` for a private map
