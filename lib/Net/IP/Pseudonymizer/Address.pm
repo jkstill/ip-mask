@@ -116,7 +116,8 @@ sub in_pool {
     return substr($p, 0, 4) eq $POOL6 && substr($p, 4) ne $ZERO12;
 }
 
-# Scanner. Returns ([[start, length, packed_key], ...], suspicious_count).
+# Scanner. Returns ([[start, length, packed_key], ...], [[start, length], ...])
+# for valid addresses and suspicious candidates.
 #
 # Heuristic: take maximal runs of [0-9A-Fa-f:.] that contain a dot or colon.
 # Trailing dots (sentence ends) and a single trailing colon are dropped. A run
@@ -128,7 +129,7 @@ sub in_pool {
 sub scan {
     my ($s) = @_;
     my @m;
-    my $susp = 0;
+    my @susp;
     my $n    = length $s;
     while ($s =~ /[0-9A-Fa-f.:]+/g) {
         my ($rs, $re) = ($-[0], $+[0]);
@@ -142,10 +143,10 @@ sub scan {
             push @m, [ $rs + $off, $len, $pk ];
         }
         elsif ($okb && _suspicious($run)) {
-            $susp++;
+            push @susp, [ $rs, $re - $rs ];
         }
     }
-    return (\@m, $susp);
+    return (\@m, \@susp);
 }
 
 sub _interpret {

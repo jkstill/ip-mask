@@ -125,13 +125,43 @@ is replaced: brackets, ports, CIDR suffixes, zone IDs, punctuation and line
 endings are kept. Known limits:
 
 - A four-component version such as `19.0.0.1` looks like an address and is
-  masked. Five-component versions such as `19.3.0.0.0` are ignored. Skip
-  known version fields before masking.
+  masked, and a padded one such as `19.12.00.00` is counted as suspicious.
+  Five-component versions such as `19.3.0.0.0` are ignored. Skip known
+  version fields with ignore patterns (below).
 - Valid bare IPv6 is one address: `fd00::1:443` is not a port. Short hex words
   such as `a::b` are valid IPv6 and are masked.
 - Malformed candidates (`10.1.2.300`, `010.1.2.3`, `fe80::1::2`) are left
   intact and counted as `suspicious`; `--strict` rejects them instead.
 - Zone IDs (`%eth0`) are kept and may reveal interface names.
+
+### Ignore patterns
+
+Text matching a Perl regular expression can be left untouched with
+`--ignore REGEX` or `--ignore-file FILE` (both repeatable; constructor
+options `ignore` and `ignore_file`). An address wholly inside a match is not
+masked and is counted as `ignored`; a malformed candidate inside a match is
+not counted as suspicious, so `--strict` no longer stops on it.
+
+```bash
+ipmask --map-dir "$HOME/private/ipmaps" --key ACME --mode subnet \
+    --ignore-file oracle.ignore --stats alert_cdb2.log > alert_cdb2.masked
+```
+
+`oracle.ignore`, one pattern per line, `#` for comments:
+
+```
+# Oracle version strings, e.g. "DBMS_RCVMAN version 19.12.00.00"
+(?i)\bversion\s+[0-9.]+
+```
+
+- An address that only partly overlaps a match is still masked.
+- Patterns are not stored in the map and can change between runs.
+- Ignored text is still rejected if it contains a literal label or, once a
+  key uses synthetic mode, a documentation-pool address, so unmasking stays
+  exact.
+- Patterns are a disclosure decision, like the preservation list: a greedy
+  pattern such as `version .*` swallows the rest of the line, including any
+  real address on it. Prefer narrow patterns and check the `ignored` count.
 
 ## Storage and safety
 

@@ -163,7 +163,8 @@ for my $mode (qw(token subnet synthetic)) {
     my $n = open_map(map_dir => newdir());
     $n->mask_batch(['10.1.1.1 10.1.1.1 8.8.8.8 10.1.1.300', '10.1.1.2']);
     is_deeply($n->stats, { records => 2, matches => 4, preserved => 1, replacements => 3,
-                           new_addresses => 2, new_synthetic => 0, commits => 1, suspicious => 1 }, 'stats');
+                           new_addresses => 2, new_synthetic => 0, commits => 1, suspicious => 1,
+                           ignored => 0 }, 'stats');
     $n->close;
     $n->close;
     is(err_code(sub { $n->mask_string('x') }), 'CLOSED', 'closed instance refuses work');

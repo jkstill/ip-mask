@@ -30,7 +30,7 @@ sub main {
     GetOptionsFromArray(\@argv, \%o, qw(
         map-dir=s key=s mode=s prefix4=s prefix6=s strict require-existing
         preserve-add=s@ preserve-remove=s@ batch-records=s batch-bytes=s
-        max-record-bytes=s lock-timeout=s stats check-map unmask ipv6-format=s help version
+        max-record-bytes=s lock-timeout=s stats check-map unmask ipv6-format=s ignore=s@ ignore-file=s@ help version
     )) or return fail(2, 'invalid options (see --help)');
     pod2usage(-exitval => 'NOEXIT', -verbose => 1, -output => \*STDOUT), return 0 if $o{help};
     print("ipmask $Net::IP::Pseudonymizer::VERSION\n"), return 0 if $o{version};
@@ -50,6 +50,8 @@ sub main {
 
     return fail(2, '--unmask and --check-map cannot be combined') if $o{unmask} && $o{'check-map'};
     return fail(2, '--ipv6-format requires --unmask') if defined $o{'ipv6-format'} && !$o{unmask};
+    return fail(2, '--ignore and --ignore-file apply only when masking')
+        if ($o{ignore} || $o{'ignore-file'}) && ($o{unmask} || $o{'check-map'});
 
     if ($o{'check-map'}) {
         return fail(2, '--check-map takes no input files') if @argv;
@@ -73,6 +75,8 @@ sub main {
             max_record_bytes => $o{'max-record-bytes'},
             lock_timeout     => $o{'lock-timeout'},
             ipv6_format      => $o{'ipv6-format'},
+            ignore           => $o{ignore},
+            ignore_file      => $o{'ignore-file'},
         );
         for my $path (@argv ? @argv : '-') {
             my $in;
@@ -159,6 +163,21 @@ policy, so later runs and C<--check-map> must pass the same values.
 =item --strict
 
 Reject input containing malformed address candidates.
+
+=item --ignore REGEX, --ignore-file FILE
+
+Leave text matching a Perl regular expression untouched: an address wholly
+inside a match is not masked (it is counted as C<ignored>), and a malformed
+candidate wholly inside a match is not counted as suspicious. Both options are repeatable. An ignore file holds
+one pattern per line; blank lines and lines starting with C<#> are skipped.
+Example for Oracle version strings:
+
+  --ignore '(?i)\bversion\s+[0-9.]+'
+
+Patterns are matched against the raw input bytes. A pattern broad enough
+to cover real addresses leaves them unmasked; this is a disclosure decision
+like the preservation list. Ignored text is still checked for literal
+labels and synthetic-pool addresses (C<RESERVED_LABEL>, C<RESERVED_INPUT>).
 
 =item --require-existing
 

@@ -30,7 +30,8 @@ my $FIXTURE = "conn 10.1.2.3:1521\r\n[fd00::a]:443 8.8.8.8\n\nv 19.3.0.0.0 bad 1
     is($out, "conn NET4-001-IP001:1521\r\n[NET6-001-IP001]:443 8.8.8.8\n\nv 19.3.0.0.0 bad 10.1.2.300\nend NET4-001-IP002. NET4-001-IP001",
        'stream output');
     is_deeply($r, { records => 5, matches => 5, preserved => 1, replacements => 4,
-                    new_addresses => 3, new_synthetic => 0, commits => 1, suspicious => 1 }, 'per-call stats');
+                    new_addresses => 3, new_synthetic => 0, commits => 1, suspicious => 1,
+                    ignored => 0 }, 'per-call stats');
     my (undef, $r2) = stream($m, $FIXTURE);
     is($r2->{commits}, 0, 'repeat pass commits nothing');
     is($m->stats->{records}, 10, 'cumulative stats');

@@ -99,6 +99,21 @@ is($rc, 3, 'require-existing');
     is((run($masked, @k, '--unmask', '--ipv6-format', 'x'))[0], 2, 'invalid --ipv6-format');
 }
 
+# --ignore and --ignore-file.
+{
+    my $d = newdir();
+    my @k = ('--map-dir', $d, '--key', 'IG');
+    spew("$TMP/ign", "# versions\n(?i)\\bversion\\s+[0-9.]+\n");
+    my ($rc, $out, $err) = run("version 19.12.00.00 and 19.0.0.1 on 10.8.0.1\n", @k,
+                               '--ignore-file', "$TMP/ign", '--ignore', 'and \S+', '--strict', '--stats');
+    is($rc, 0, 'ignore options with --strict');
+    is($out, "version 19.12.00.00 and 19.0.0.1 on IP4-000001\n", 'ignored text untouched, address masked');
+    like($err, qr/^ipmask: ignored=1$/m, 'ignored count in stats');
+    is((run("x\n", @k, '--ignore', '('))[0], 2, 'invalid pattern is a usage error');
+    is((run("x\n", @k, '--ignore-file', "$TMP/none"))[0], 2, 'missing ignore file is a usage error');
+    is((run("x\n", @k, '--unmask', '--ignore', 'x'))[0], 2, '--ignore with --unmask is a usage error');
+}
+
 # Broken pipe: downstream closes early.
 {
     my $big = join '', map { "10.9.0.1 line $_\n" } 1 .. 50_000;

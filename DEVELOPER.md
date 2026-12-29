@@ -46,11 +46,12 @@ podchecker lib/Net/IP/Pseudonymizer.pm lib/Net/IP/Pseudonymizer/*.pm bin/ipmask
 | `03-store.t` | File format, corruption and policy rejection, file system hazards, reload, conflict, overflow |
 | `04-synthetic.t` | Pool limits, reserved input, pool exclusions, prefix edges, padding |
 | `05-stream.t` | `mask_stream`, batch limits, record limits, UTF-8 counting, every chunk split |
-| `06-cli.t` | Options, exit statuses, `--check-map`, `--unmask`, broken pipe |
+| `06-cli.t` | Options, exit statuses, `--check-map`, `--unmask`, `--ignore`, broken pipe |
 | `07-example.t` | Jira example end to end |
 | `08-concurrency.t` | Forked competing writers, lock timeout, unrelated keys, fork guard |
 | `09-faults.t` | Injected write failures, killed writers, permissions, write counts, stream I/O errors |
 | `10-unmask.t` | Restoring original text in every mode, unknown substitutes, read-only behavior |
+| `11-ignore.t` | Ignore patterns and files, partial overlaps, reserved checks inside ignored text |
 
 Tests must not depend on the network, on root, or on files outside their own
 temporary directories. Use `newdir()` from `TestUtil` for a private map

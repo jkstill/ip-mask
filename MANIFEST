@@ -23,4 +23,5 @@ t/07-example.t
 t/08-concurrency.t
 t/09-faults.t
 t/10-unmask.t
+t/11-ignore.t
 t/lib/TestUtil.pm

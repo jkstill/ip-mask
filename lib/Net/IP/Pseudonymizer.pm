@@ -30,13 +30,13 @@ my %IPV6_FORMATS = map { $_ => 1 } qw(compressed full padded);
 my @POLICY_OPTS = qw(map_dir key prefix4 prefix6 preserve_add preserve_remove);
 my %OPTS  = map { $_ => 1 } @POLICY_OPTS, qw(mode strict require_existing lock_timeout
                                              batch_records batch_bytes max_record_bytes
-                                             ipv6_format);
+                                             ipv6_format ignore ignore_file);
 my %LABEL_RE = (
     token  => qr/(?<![0-9A-Za-z_])IP[46]-[0-9]{6,}(?![0-9A-Za-z_])/,
     subnet => qr/(?<![0-9A-Za-z_])NET[46]-[0-9]{3,}-IP[0-9]{3,}(?![0-9A-Za-z_])/,
 );
 my @STATS = qw(records matches preserved replacements new_addresses
-               new_synthetic commits suspicious);
+               new_synthetic commits suspicious ignored);
 my @UNMASK_STATS = qw(records restored unknown);
 
 sub default_preserve { return @DEFAULT_PRESERVE }
@@ -87,6 +87,7 @@ sub new {
         batch_bytes      => _posint($o{batch_bytes},      1 << 20,    'batch_bytes'),
         max_record_bytes => _posint($o{max_record_bytes}, 16 << 20,   'max_record_bytes'),
         ipv6_format      => $v6f,
+        ignore_re        => _ignore_re($o{ignore}, $o{ignore_file}),
     }, $class;
     $self->{store} = Net::IP::Pseudonymizer::Store->new(
         dir     => $o{map_dir},
@@ -124,6 +125,39 @@ sub _prefix {
     throw('BAD_ARGUMENT', "$name must be an integer from 0 to $max")
         unless !ref $v && $v =~ /\A[0-9]{1,3}\z/ && $v <= $max;
     return $v + 0;
+}
+
+# Ignore patterns from an array reference (strings or qr//) and from files
+# (one pattern per line; blank lines and lines starting with # are skipped).
+# Returns one combined regex, or undef when there are none.
+sub _ignore_re {
+    my ($list, $files) = @_;
+    my @re;
+    my $compile = sub {
+        my ($p, $where) = @_;
+        throw('BAD_ARGUMENT', "$where must be a string or a qr// regex")
+            unless defined $p && (!ref $p || ref $p eq 'Regexp');
+        my $re = eval { qr/$p/ } or throw('BAD_ARGUMENT', "$where is not a valid regular expression");
+        push @re, $re;
+    };
+    if (defined $list) {
+        throw('BAD_ARGUMENT', 'ignore must be an array reference') unless ref $list eq 'ARRAY';
+        $compile->($list->[$_], 'ignore pattern ' . ($_ + 1)) for 0 .. $#$list;
+    }
+    for my $f (defined $files ? (ref $files eq 'ARRAY' ? @$files : $files) : ()) {
+        throw('BAD_ARGUMENT', 'ignore_file must be a path or an array reference of paths')
+            unless defined $f && !ref $f;
+        open my $fh, '<:raw', $f or throw('BAD_ARGUMENT', "cannot read ignore file: $!");
+        while (my $line = <$fh>) {
+            $line =~ s/\r?\n\z//;
+            next if $line =~ /\A\s*(?:#|\z)/;
+            $compile->($line, "ignore file line $.");
+        }
+        CORE::close($fh);
+    }
+    return undef unless @re;
+    my $all = join '|', @re;
+    return qr/$all/;
 }
 
 sub _policy {
@@ -251,15 +285,34 @@ sub mask_batch {
     $c{records} = @$list;
 
     # Scan and validate everything before any allocation or output.
-    my (@found, @order, %where);
+    my (@found, @order, %where, $ign_pool);
     for my $i (0 .. $#$list) {
         my $s = $list->[$i];
         throw('RESERVED_LABEL', "record $i contains a literal generated label")
             if $self->{label_re} && $s =~ $self->{label_re};
         my ($hits, $susp) = scan($s);
+        if (my $ire = $self->{ignore_re}) {
+            # Candidates wholly inside an ignored match are left alone. A
+            # partial overlap is still masked: leaking is the worse outcome.
+            my @ign;
+            while ($s =~ /$ire/g) { push @ign, [ $-[0], $+[0] ] if $+[0] > $-[0] }
+            my $inside = sub {
+                my ($p, $l) = @_;
+                for (@ign) { return 1 if $p >= $_->[0] && $p + $l <= $_->[1] }
+                return 0;
+            };
+            $susp = [ grep { !$inside->(@$_) } @$susp ];
+            my @keep;
+            for my $h (@$hits) {
+                if (!$inside->(@$h[0, 1])) { push @keep, $h; next }
+                $c{ignored}++;
+                $ign_pool = $i if !defined $ign_pool && in_pool($h->[2]) && !$pres->{ $h->[2] };
+            }
+            $hits = \@keep;
+        }
         throw('SUSPICIOUS_INPUT', "record $i contains a malformed address candidate")
-            if $susp && $self->{strict};
-        $c{suspicious} += $susp;
+            if @$susp && $self->{strict};
+        $c{suspicious} += @$susp;
         $c{matches}    += @$hits;
         for my $h (@$hits) {
             my $pk = $h->[2];
@@ -269,6 +322,18 @@ sub mask_batch {
             push @order, $pk;
         }
         $found[$i] = $hits;
+    }
+    # Ignored text is passed through raw, so it must not hold a synthetic-pool
+    # address once synthetic output exists: unmasking would misread it.
+    if (defined $ign_pool) {
+        my $syn = $mode eq 'synthetic' || $m->has_synthetic;
+        unless ($syn) {
+            $self->_locked(sub { $self->_refresh });
+            $m   = $self->{map};
+            $syn = $m->has_synthetic;
+        }
+        throw('RESERVED_INPUT', "record $ign_pool contains an address reserved for synthetic output")
+            if $syn;
     }
     if (@order) {
         my $r = $self->_commit(\@order, \%where);
@@ -626,6 +691,21 @@ form of each preserved IPv4 address is preserved too.
 When true, a malformed address candidate (see L</DETECTION>) raises
 C<SUSPICIOUS_INPUT> before any output.
 
+=item ignore, ignore_file
+
+Text to leave untouched. C<ignore> is an array reference of patterns
+(strings or C<qr//> objects); C<ignore_file> is a path, or an array
+reference of paths, to files holding one pattern per line (blank lines and
+lines starting with C<#> are skipped). An address wholly inside a match is not
+masked and is counted as C<ignored>; a malformed candidate wholly inside a
+match is not counted as suspicious. A candidate only partly inside a match is still
+masked. Patterns are not part of the stored policy and may change between
+runs. Ignored text is still checked for literal labels and synthetic-pool
+addresses, so unmasking stays exact. A pattern broad enough to cover real
+addresses leaves them unmasked: treat patterns as a disclosure decision.
+
+    ignore => [ q{(?i)\bversion\s+[0-9.]+} ]   # Oracle version strings
+
 =item require_existing
 
 When true, a missing map file raises C<MAP_MISSING> instead of creating an
@@ -759,7 +839,7 @@ trusted callers.
 
 Returns a hash reference of cumulative counts: C<records>, C<matches>,
 C<preserved>, C<replacements>, C<new_addresses>, C<new_synthetic>,
-C<commits>, C<suspicious>. Never contains text or addresses.
+C<commits>, C<suspicious>, C<ignored>. Never contains text or addresses.
 
 =head2 default_preserve
 
@@ -819,7 +899,8 @@ valid IPv6 and will be masked.
 =item *
 
 A valid four-component version such as C<19.0.0.1> is indistinguishable
-from an address and is masked. Skip known version fields in the caller.
+from an address and is masked. Skip known version fields with C<ignore>
+patterns (C<--ignore> in C<ipmask>), or in the caller.
 
 =item *
 

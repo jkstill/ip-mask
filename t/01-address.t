@@ -88,7 +88,7 @@ for (@scan) {
     my ($hits, $n) = scan($text);
     my @got = map { substr($text, $_->[0], $_->[1]) } @$hits;
     is_deeply(\@got, $want, "scan: $text");
-    is($n, $susp, "suspicious: $text");
+    is(scalar @$n, $susp, "suspicious: $text");
 }
 
 done_testing;
